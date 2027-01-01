@@ -64,12 +64,26 @@ jobs:
           bash android/local/tests/check-apk.sh "$apk" "$((1000 + GITHUB_RUN_NUMBER))"
           tools="$ANDROID_HOME/build-tools/36.0.0"
           umask 077
-          openssl rand -hex 32 > "$RUNNER_TEMP/synthetic.pass"
-          keytool -genkeypair -storetype PKCS12 -keystore "$RUNNER_TEMP/synthetic.p12" -storepass:file "$RUNNER_TEMP/synthetic.pass" -keypass:file "$RUNNER_TEMP/synthetic.pass" -alias synthetic -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=CI fixture' >/dev/null 2>&1
-          "$tools/zipalign" -f -p 4 "$apk" "$RUNNER_TEMP/buds-aligned.apk"
-          "$tools/apksigner" sign --ks "$RUNNER_TEMP/synthetic.p12" --ks-pass file:"$RUNNER_TEMP/synthetic.pass" --ks-key-alias synthetic --out "$RUNNER_TEMP/buds-synthetic.apk" "$RUNNER_TEMP/buds-aligned.apk"
-          "$tools/apksigner" verify "$RUNNER_TEMP/buds-synthetic.apk"
-          rm -f "$RUNNER_TEMP/synthetic.p12" "$RUNNER_TEMP/synthetic.pass"
+          fixture=$(mktemp -d); trap 'rm -rf "$fixture"' EXIT
+          openssl rand -hex 32 > "$fixture/store-password"
+          cp "$fixture/store-password" "$fixture/key-password"
+          keytool -genkeypair -storetype PKCS12 -keystore "$fixture/key.p12" -storepass:file "$fixture/store-password" -keypass:file "$fixture/key-password" -alias synthetic -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=CI fixture' >/dev/null 2>&1
+          cert=$(keytool -exportcert -storetype PKCS12 -keystore "$fixture/key.p12" -storepass:file "$fixture/store-password" -alias synthetic | sha256sum | cut -d' ' -f1)
+          "$tools/zipalign" -f -p 4 "$apk" "$fixture/aligned.apk"
+          "$tools/apksigner" sign --v2-signing-enabled true --ks "$fixture/key.p12" --ks-type PKCS12 --ks-pass file:"$fixture/store-password" --key-pass file:"$fixture/key-password" --ks-key-alias synthetic --out "$RUNNER_TEMP/buds-synthetic.apk" "$fixture/aligned.apk"
+          "$tools/apksigner" verify --verbose --print-certs "$RUNNER_TEMP/buds-synthetic.apk" > "$fixture/verify.txt"
+          actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$fixture/verify.txt")
+          # Only synthetic public certificate and scheme information is printed.
+          grep -E '^Verified using|^Signer #1 certificate SHA-256 digest:' "$fixture/verify.txt"
+          test "${actual,,}" = "${cert,,}" || { echo 'Synthetic certificate mismatch'; exit 1; }
+          # Verify the supported API range above. Separately force v2 verification:
+          # minSdk33 normally checks v3 only even when a v2 block exists.
+          "$tools/apksigner" verify --min-sdk-version 24 --max-sdk-version 27 --verbose --print-certs "$RUNNER_TEMP/buds-synthetic.apk" > "$fixture/v2.txt"
+          grep -E '^Verified using|^Signer #1 certificate SHA-256 digest:' "$fixture/v2.txt"
+          actual_v2=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$fixture/v2.txt")
+          test "${actual_v2,,}" = "${cert,,}" || { echo 'Synthetic v2 certificate mismatch'; exit 1; }
+          grep -q 'Verified using v2 scheme.*true' "$fixture/v2.txt" || { echo 'Synthetic v2 signature missing'; exit 1; }
+          "$tools/zipalign" -c -p 4 "$RUNNER_TEMP/buds-synthetic.apk" || { echo 'Synthetic APK alignment failed'; exit 1; }
       - name: Enable KVM on GitHub-hosted runner
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -129,17 +143,21 @@ jobs:
           jq -e --arg sha "$GITHUB_SHA" --argjson code "$VERSION_CODE" '.source==$sha and .package=="io.github.tbols2721.budslocal" and .versionCode==$code' source.json >/dev/null
           sha256sum -c BudsLocal-unsigned.apk.sha256
           printf '%s' "$BUDS_RELEASE_KEYSTORE_B64" | base64 --decode > "$temp/key.p12"
-          printf '%s\n' "$BUDS_RELEASE_PASSWORD" > "$temp/password"
+          printf '%s\n' "$BUDS_RELEASE_PASSWORD" > "$temp/store-password"
+          printf '%s\n' "$BUDS_RELEASE_PASSWORD" > "$temp/key-password"
           unset BUDS_RELEASE_KEYSTORE_B64 BUDS_RELEASE_PASSWORD
           tools="$ANDROID_HOME/build-tools/36.0.0"
           mkdir "$RUNNER_TEMP/buds-signed"
           "$tools/zipalign" -f -p 4 BudsLocal-unsigned.apk "$temp/aligned.apk"
-          "$tools/apksigner" sign --ks "$temp/key.p12" --ks-type PKCS12 --ks-pass file:"$temp/password" --key-pass file:"$temp/password" --ks-key-alias budslocal-release --out "$RUNNER_TEMP/buds-signed/BudsLocal.apk" "$temp/aligned.apk"
+          "$tools/apksigner" sign --v2-signing-enabled true --ks "$temp/key.p12" --ks-type PKCS12 --ks-pass file:"$temp/store-password" --key-pass file:"$temp/key-password" --ks-key-alias budslocal-release --out "$RUNNER_TEMP/buds-signed/BudsLocal.apk" "$temp/aligned.apk"
           cd "$RUNNER_TEMP/buds-signed"
           "$tools/apksigner" verify --verbose --print-certs BudsLocal.apk > "$temp/verify.txt"
           fingerprint=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$temp/verify.txt")
           test "${fingerprint,,}" = "${BUDS_CERT_SHA256,,}"
-          grep -q 'Verified using v2 scheme.*true' "$temp/verify.txt"
+          "$tools/apksigner" verify --min-sdk-version 24 --max-sdk-version 27 --verbose --print-certs BudsLocal.apk > "$temp/v2.txt"
+          v2_fingerprint=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$temp/v2.txt")
+          test "${v2_fingerprint,,}" = "${BUDS_CERT_SHA256,,}"
+          grep -q 'Verified using v2 scheme.*true' "$temp/v2.txt"
           "$tools/zipalign" -c -p 4 BudsLocal.apk
           digest=$(sha256sum BudsLocal.apk | awk '{print $1}')
           sha256sum BudsLocal.apk > BudsLocal.apk.sha256
@@ -192,7 +210,10 @@ jobs:
           cert=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/buds-verify.txt")
           [[ "$cert" =~ ^[[:xdigit:]]{64}$ ]]
           test "$cert" = "$(jq -r .certificateSha256 release-metadata.json)"
-          grep -q 'Verified using v2 scheme.*true' "$RUNNER_TEMP/buds-verify.txt"
+          "$tools/apksigner" verify --min-sdk-version 24 --max-sdk-version 27 --verbose --print-certs BudsLocal.apk > "$RUNNER_TEMP/buds-v2.txt"
+          v2_cert=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/buds-v2.txt")
+          test "${v2_cert,,}" = "${cert,,}"
+          grep -q 'Verified using v2 scheme.*true' "$RUNNER_TEMP/buds-v2.txt"
       - name: Enable KVM on GitHub-hosted runner
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

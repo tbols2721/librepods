@@ -21,11 +21,12 @@ key alias is `budslocal-release`. Use a unique app signer, never an upstream or
 other application's key. Keep an encrypted recovery copy under the owner's
 control, with its recovery password separately protected. A lost key breaks
 Android in-place updates. Missing secrets or fingerprint mismatch fails closed.
-Signing credentials are passed to `apksigner` through temporary protected files
-and cleaned on exit; no key or password is part of source, artifacts or logs.
+Signing credentials are passed to `apksigner` through separate temporary protected store-password and key-password files
+(apksigner consumes each input separately), and cleaned on exit; no key or password is part of source, artifacts or logs.
 
-The unsigned artifact is aligned then signed; the v2 signature and pinned
-certificate SHA-256 are checked; the APK, full SHA-256 and source/package/version
+The unsigned artifact is aligned then signed. The normal API33+ signature
+verification and a separate API24–27 cryptographic v2-block verification both
+check the pinned certificate SHA-256. This does not change the app's minSdk; the APK, full SHA-256 and source/package/version
 metadata are uploaded. A second secret-free job verifies the actual signed
 artifact, package/version, exact certificate and checksum, and installs it on an
 isolated emulator before publication. This is not a physical-device or
