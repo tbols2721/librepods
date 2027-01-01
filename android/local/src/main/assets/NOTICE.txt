@@ -1,0 +1,11 @@
+Buds Local – independent local companion edition of the LibrePods fork.
+Original LibrePods contributors, Copyright (C) 2025 and subsequent contributors.
+This modified local companion is GPL-3.0-or-later. The complete corresponding
+source is available in the GitHub release's exact source commit and at:
+https://github.com/tbols2721/librepods
+The upstream project is https://github.com/librepods-org/librepods.
+Neither Apple nor the upstream project endorses this independent app.
+AirPods and AirPods Pro are trademarks of Apple Inc. Used descriptively only.
+The app does not include Apple font, imagery, videos, or upstream proprietary
+branding. Original source notices and the GPL license remain in the repository.
+Distributed without warranty. See COPYING for the complete GPL v3 license.

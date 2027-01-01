@@ -1,402 +1,248 @@
-name: Android CI
-
+name: Buds Local checked Android release
 on:
-  push:
-    branches:
-      - '**'
-    paths:
-      - 'android/**'
-      - '.github/workflows/ci-android.yml'
   pull_request:
-    paths:
-      - 'android/**'
+  push:
+    branches: [main]
   workflow_dispatch:
-    inputs:
-      branch:
-        description: Branch to build
-        required: true
-        default: main
-  workflow_call:
-
+permissions:
+  contents: read
 jobs:
-  build:
-    runs-on: blacksmith-8vcpu-ubuntu-2404
-    env:
-      GRADLE_OPTS: '-Dorg.gradle.jvmargs="-Xmx16g -XX:MaxMetaspaceSize=2g -XX:+UseParallelGC" -Dkotlin.daemon.jvm.options="-Xmx6g,-XX:+UseParallelGC" -Dorg.gradle.workers.max=8'
+  check:
+    name: Rootless APK checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     outputs:
-      short_sha: ${{ steps.vars.outputs.short_sha }}
-      app_version: ${{ steps.version.outputs.app_version }}
-      version_code: ${{ steps.version.outputs.version_code }}
+      version_code: ${{ steps.version.outputs.code }}
     steps:
-      - uses: useblacksmith/checkout@v1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          submodules: true
-          fetch-depth: 0
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.branch || github.ref }}
-      - uses: actions/setup-java@v5
-        with:
-          distribution: zulu
-          java-version: 21
-
-      - name: Mount Gradle Cache
-        uses: useblacksmith/stickydisk@v1
-        with:
-          key: ${{ github.repository }}-android-gradle-cache
-          path: ~/.gradle
-
-      - name: Mount Native NDK CXX Cache
-        uses: useblacksmith/stickydisk@v1
-        with:
-          key: ${{ github.repository }}-android-cxx-cache
-          path: android/app/.cxx
-
-      - name: Mount Android NDK
-        uses: useblacksmith/stickydisk@v1
-        with:
-          key: ${{ github.repository }}-android-ndk
-          path: /usr/local/lib/android/sdk/ndk
-
-      - name: Decode keystore
-        if: github.event_name != 'pull_request'
-        run: echo "${{ secrets.RELEASE_KEYSTORE_FILE }}" | base64 --decode > android/release.keystore
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v4
-        with:
-          packages: platform-tools
-      - name: Accept Licenses
-        run: yes | sdkmanager --licenses
-      - name: Install NDK
+          persist-credentials: false
+      - name: Scan the shipped app and active CI sources for secrets
+        shell: bash
         run: |
-          if [ ! -d "/usr/local/lib/android/sdk/ndk/30.0.14904198" ]; then
-            sdkmanager "ndk;30.0.14904198"
-          else
-            echo "NDK 30.0.14904198 already cached on sticky disk"
-          fi
-
-      - name: Create local.properties
-        if: github.event_name != 'pull_request'
-        run: |
-          cat <<EOF > android/local.properties
-          RELEASE_STORE_FILE=../release.keystore
-          RELEASE_STORE_PASSWORD=${{ secrets.RELEASE_STORE_PASSWORD }}
-          RELEASE_KEY_ALIAS=${{ secrets.RELEASE_KEY_ALIAS }}
-          RELEASE_KEY_PASSWORD=${{ secrets.RELEASE_KEY_PASSWORD }}
-          EOF
-      - name: Build debug APK for PRs
-        if: github.event_name == 'pull_request'
-        run: ./gradlew assembleFossDebug
-        working-directory: android
-      - name: Build release artifacts
-        if: github.event_name != 'pull_request'
-        run: ./gradlew collectReleaseArtifacts
-        working-directory: android
-      - name: Get app version
+          set -euo pipefail
+          root=$(mktemp -d); trap 'rm -rf "$root"' EXIT
+          mkdir "$root/source"
+          git archive HEAD android/local android/gradle/wrapper android/gradlew .github/workflows | tar -x -C "$root/source"
+          cd "$root"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o gitleaks.tar.gz
+          printf '%s  gitleaks.tar.gz\n' 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb | sha256sum -c --status
+          tar -xzf gitleaks.tar.gz -- gitleaks
+          printf '[extend]\nuseDefault = true\n' > rules.toml; : > empty.ignore
+          ./gitleaks dir --config="$root/rules.toml" --gitleaks-ignore-path="$root/empty.ignore" --ignore-gitleaks-allow --redact=100 --no-banner "$root/source"
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          packages: platform-tools platforms;android-36 build-tools;36.0.0
+      - name: Unit policy and exact unsigned release build
         id: version
-        working-directory: android
+        shell: bash
         run: |
-          VERSION_OUTPUT=$(./gradlew -q printAppVersion)
-          echo "$VERSION_OUTPUT" | sed -n 's/^VERSION_NAME=/app_version=/p' >> "$GITHUB_OUTPUT"
-          echo "$VERSION_OUTPUT" | sed -n 's/^VERSION_CODE=/version_code=/p' >> "$GITHUB_OUTPUT"
-      - name: Stop Gradle Daemons
-        run: ./gradlew --stop
-        working-directory: android
-      - id: vars
-        run: echo "short_sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v7
-        if: github.event_name != 'pull_request'
+          set -euo pipefail
+          code=$((1000 + GITHUB_RUN_NUMBER))
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          out=$(mktemp -d)
+          javac -d "$out" android/local/src/main/java/io/github/tbols2721/budslocal/DevicePolicy.java android/local/tests/DevicePolicyTest.java
+          java -ea -cp "$out" io.github.tbols2721.budslocal.DevicePolicyTest
+          cd android
+          bash gradlew -p local --no-daemon -PbudsVersionCode="$code" assembleRelease
+          mkdir -p "$RUNNER_TEMP/buds-release"
+          apk=$(find local/build/outputs/apk/release -maxdepth 1 -type f -name '*unsigned.apk' -print)
+          test -f "$apk"
+          cp "$apk" "$RUNNER_TEMP/buds-release/BudsLocal-unsigned.apk"
+          cd "$RUNNER_TEMP/buds-release"
+          sha256sum BudsLocal-unsigned.apk > BudsLocal-unsigned.apk.sha256
+          jq -n --arg sha "$GITHUB_SHA" --argjson code "$code" '{source:$sha,package:"io.github.tbols2721.budslocal",versionCode:$code}' > source.json
+      - name: APK runtime boundary and synthetic signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk="$RUNNER_TEMP/buds-release/BudsLocal-unsigned.apk"
+          bash android/local/tests/check-apk.sh "$apk" "$((1000 + GITHUB_RUN_NUMBER))"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          umask 077
+          openssl rand -hex 32 > "$RUNNER_TEMP/synthetic.pass"
+          keytool -genkeypair -storetype PKCS12 -keystore "$RUNNER_TEMP/synthetic.p12" -storepass:file "$RUNNER_TEMP/synthetic.pass" -keypass:file "$RUNNER_TEMP/synthetic.pass" -alias synthetic -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=CI fixture' >/dev/null 2>&1
+          "$tools/zipalign" -f -p 4 "$apk" "$RUNNER_TEMP/buds-aligned.apk"
+          "$tools/apksigner" sign --ks "$RUNNER_TEMP/synthetic.p12" --ks-pass file:"$RUNNER_TEMP/synthetic.pass" --ks-key-alias synthetic --out "$RUNNER_TEMP/buds-synthetic.apk" "$RUNNER_TEMP/buds-aligned.apk"
+          "$tools/apksigner" verify "$RUNNER_TEMP/buds-synthetic.apk"
+          rm -f "$RUNNER_TEMP/synthetic.p12" "$RUNNER_TEMP/synthetic.pass"
+      - name: Enable KVM on GitHub-hosted runner
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Installed synthetic-signed exact APK acceptance on isolated emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
-          name: apk-release
-          path: release/*release.apk
-
-      - uses: actions/upload-artifact@v7
-        if: github.event_name == 'pull_request'
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: bash android/local/tests/emulator-smoke.sh "$RUNNER_TEMP/buds-synthetic.apk"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: apk-debug
-          path: android/app/build/outputs/apk/foss/debug/app-foss-debug.apk
-
-      - uses: actions/upload-artifact@v7
-        if: github.event_name != 'pull_request'
+          name: buds-unsigned-${{ github.sha }}
+          path: ${{ runner.temp }}/buds-release/
+          if-no-files-found: error
+          retention-days: 7
+  sign:
+    name: Sign exact checked rootless APK
+    needs: check
+    if: github.repository == 'tbols2721/librepods' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    environment: budslocal-release
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: apk-debug
-          path: release/*debug.apk
-
-      - uses: actions/upload-artifact@v7
-        if: github.event_name != 'pull_request'
+          name: buds-unsigned-${{ github.sha }}
+          path: ${{ runner.temp }}/buds-unsigned
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
         with:
-          name: release-bundle
-          path: release/*.aab
-
-  release:
-    if: >-
-      github.event_name == 'push' &&
-      (github.ref == 'refs/heads/main' ||
-       github.ref == 'refs/heads/android/rewrite')
-    runs-on: blacksmith-8vcpu-ubuntu-2404
-    needs: build
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          packages: platform-tools build-tools;36.0.0
+      - name: Verify exact input, sign and verify independent certificate
+        env:
+          BUDS_RELEASE_KEYSTORE_B64: ${{ secrets.BUDS_RELEASE_KEYSTORE_B64 }}
+          BUDS_RELEASE_PASSWORD: ${{ secrets.BUDS_RELEASE_PASSWORD }}
+          BUDS_CERT_SHA256: ${{ vars.BUDS_CERT_SHA256 }}
+          VERSION_CODE: ${{ needs.check.outputs.version_code }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+          test -n "$BUDS_RELEASE_KEYSTORE_B64" && test -n "$BUDS_RELEASE_PASSWORD"
+          [[ "$BUDS_CERT_SHA256" =~ ^[[:xdigit:]]{64}$ ]] && [[ "$VERSION_CODE" =~ ^[0-9]+$ ]]
+          temp=$(mktemp -d); trap 'rm -rf "$temp"' EXIT
+          cd "$RUNNER_TEMP/buds-unsigned"
+          jq -e --arg sha "$GITHUB_SHA" --argjson code "$VERSION_CODE" '.source==$sha and .package=="io.github.tbols2721.budslocal" and .versionCode==$code' source.json >/dev/null
+          sha256sum -c BudsLocal-unsigned.apk.sha256
+          printf '%s' "$BUDS_RELEASE_KEYSTORE_B64" | base64 --decode > "$temp/key.p12"
+          printf '%s\n' "$BUDS_RELEASE_PASSWORD" > "$temp/password"
+          unset BUDS_RELEASE_KEYSTORE_B64 BUDS_RELEASE_PASSWORD
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          mkdir "$RUNNER_TEMP/buds-signed"
+          "$tools/zipalign" -f -p 4 BudsLocal-unsigned.apk "$temp/aligned.apk"
+          "$tools/apksigner" sign --ks "$temp/key.p12" --ks-type PKCS12 --ks-pass file:"$temp/password" --key-pass file:"$temp/password" --ks-key-alias budslocal-release --out "$RUNNER_TEMP/buds-signed/BudsLocal.apk" "$temp/aligned.apk"
+          cd "$RUNNER_TEMP/buds-signed"
+          "$tools/apksigner" verify --verbose --print-certs BudsLocal.apk > "$temp/verify.txt"
+          fingerprint=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$temp/verify.txt")
+          test "${fingerprint,,}" = "${BUDS_CERT_SHA256,,}"
+          grep -q 'Verified using v2 scheme.*true' "$temp/verify.txt"
+          "$tools/zipalign" -c -p 4 BudsLocal.apk
+          digest=$(sha256sum BudsLocal.apk | awk '{print $1}')
+          sha256sum BudsLocal.apk > BudsLocal.apk.sha256
+          jq -n --arg sha "$GITHUB_SHA" --argjson code "$VERSION_CODE" --arg cert "$fingerprint" --arg digest "$digest" --arg run "$GITHUB_RUN_ID" '{source:$sha,package:"io.github.tbols2721.budslocal",versionCode:$code,versionName:("1.0."+($code|tostring)),apkSha256:$digest,certificateSha256:$cert,workflowRun:$run}' > release-metadata.json
+          echo "Verified dedicated signing certificate SHA-256: $fingerprint"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: buds-signed-${{ github.sha }}
+          path: ${{ runner.temp }}/buds-signed/
+          if-no-files-found: error
+          retention-days: 7
+  verify-signed:
+    name: Verify and install actual signed APK
+    needs: [check, sign]
+    if: github.repository == 'tbols2721/librepods' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: buds-signed-${{ github.sha }}
+          path: ${{ runner.temp }}/buds-signed
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          packages: platform-tools build-tools;36.0.0
+      - name: Verify signed artifact identity, package, version, checksum and certificate
+        env:
+          VERSION_CODE: ${{ needs.check.outputs.version_code }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk="$RUNNER_TEMP/buds-signed/BudsLocal.apk"
+          bash android/local/tests/check-apk.sh "$apk" "$VERSION_CODE"
+          cd "$RUNNER_TEMP/buds-signed"
+          jq -e --arg sha "$GITHUB_SHA" --argjson code "$VERSION_CODE" '.source==$sha and .package=="io.github.tbols2721.budslocal" and .versionCode==$code' release-metadata.json >/dev/null
+          sha256sum -c BudsLocal.apk.sha256
+          test "$(jq -r .apkSha256 release-metadata.json)" = "$(sha256sum BudsLocal.apk | cut -d' ' -f1)"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          "$tools/zipalign" -c -p 4 BudsLocal.apk
+          "$tools/apksigner" verify --verbose --print-certs BudsLocal.apk > "$RUNNER_TEMP/buds-verify.txt"
+          cert=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/buds-verify.txt")
+          [[ "$cert" =~ ^[[:xdigit:]]{64}$ ]]
+          test "$cert" = "$(jq -r .certificateSha256 release-metadata.json)"
+          grep -q 'Verified using v2 scheme.*true' "$RUNNER_TEMP/buds-verify.txt"
+      - name: Enable KVM on GitHub-hosted runner
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install actual signed artifact on isolated emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: bash android/local/tests/emulator-smoke.sh "$RUNNER_TEMP/buds-signed/BudsLocal.apk"
+  publish:
+    name: Publish immutable Android APK
+    needs: [check, sign, verify-signed]
+    if: github.repository == 'tbols2721/librepods' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     permissions:
       contents: write
-
+    concurrency:
+      group: budslocal-immutable-release
+      cancel-in-progress: false
     steps:
-      - uses: useblacksmith/checkout@v1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          fetch-depth: 0
-          fetch-tags: true
-
-      - name: Determine release tag and action type
-        id: release_check
+          name: buds-signed-${{ github.sha }}
+          path: ${{ runner.temp }}/buds-signed
+      - name: Publish exact checked APK and checksum without overwriting a release
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          APP_VERSION: ${{ needs.build.outputs.app_version }}
-          SHORT_SHA: ${{ needs.build.outputs.short_sha }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION_CODE: ${{ needs.check.outputs.version_code }}
+        working-directory: ${{ runner.temp }}/buds-signed
+        shell: bash
         run: |
-          if [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
-            NEW_TAG="v${APP_VERSION}"
-            TITLE="${NEW_TAG}"
-            DESCRIPTION="Download the latest release and debug APKs."
-          else
-            NEW_TAG="rewrite-v${APP_VERSION}"
-            TITLE="v${APP_VERSION} (rewrite)"
-            DESCRIPTION="Download rewrite testing versions. THINGS WILL BE BROKEN!"
+          set -euo pipefail
+          [[ "$VERSION_CODE" =~ ^[0-9]+$ ]]
+          jq -e --arg sha "$GITHUB_SHA" --argjson code "$VERSION_CODE" '.source==$sha and .package=="io.github.tbols2721.budslocal" and .versionCode==$code' release-metadata.json >/dev/null
+          sha256sum -c BudsLocal.apk.sha256
+          test "$(jq -r .apkSha256 release-metadata.json)" = "$(sha256sum BudsLocal.apk | cut -d' ' -f1)"
+          tag="android-v1.0.$VERSION_CODE"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'Immutable release tag already exists; no overwrite.'; exit 1
           fi
-
-          echo "tag=${NEW_TAG}" >> "$GITHUB_OUTPUT"
-          echo "title=${TITLE}" >> "$GITHUB_OUTPUT"
-          echo "description=${DESCRIPTION}" >> "$GITHUB_OUTPUT"
-
-          if gh release view "$NEW_TAG" &>/dev/null; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-            echo "Release $NEW_TAG already exists."
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-            echo "Release $NEW_TAG does not exist."
-          fi
-
-      - name: Download release APK
-        uses: actions/download-artifact@v8
-        with:
-          name: apk-release
-          path: artifacts/apk-release
-
-      - name: Download debug APK
-        uses: actions/download-artifact@v8
-        with:
-          name: apk-debug
-          path: artifacts/apk-debug
-
-      - name: Find previous release
-        id: prev
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CURRENT_TAG: ${{ steps.release_check.outputs.tag }}
-        run: |
-          if [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
-            TAG=$(gh release list --limit 1000 --json tagName -q 'first(.[] | select((.tagName | startswith("v")) and .tagName != env.CURRENT_TAG) | .tagName) // empty')
-          else
-            TAG=$(gh release list --limit 1000 --json tagName -q 'first(.[] | select((.tagName | startswith("rewrite-")) and .tagName != env.CURRENT_TAG) | .tagName) // empty')
-          fi
-
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-      - name: Get previous version code from latest matching release
-        id: prev_code
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
-            PREV_TAG=$(gh release list --limit 50 --json tagName -q 'first(.[] | select(.tagName | startswith("v")) | .tagName) // empty')
-          else
-            PREV_TAG=$(gh release list --limit 50 --json tagName -q 'first(.[] | select(.tagName | startswith("rewrite-")) | .tagName) // empty')
-          fi
-
-          if [ -n "$PREV_TAG" ]; then
-            ASSETS=$(gh release view "$PREV_TAG" --json assets -q '.assets[].name')
-            PREV_CODE=$(echo "$ASSETS" | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+-([0-9]+)-' | sed -E 's/v[0-9]+\.[0-9]+\.[0-9]+-([0-9]+)-/\1/' | head -n 1)
-
-            if [ -n "$PREV_CODE" ]; then
-              echo "previous_code=$PREV_CODE" >> "$GITHUB_OUTPUT"
-              echo "Previous version code for $PREV_TAG: $PREV_CODE"
-            fi
-          fi
-      - name: Generate changelog
-        id: changelog
-        env:
-          PREVIOUS_TAG: ${{ steps.prev.outputs.tag }}
-        run: |
-          if [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
-            if [ -z "$PREVIOUS_TAG" ]; then
-              NOTES=$(git log --pretty=format:"- %s ([%h](https://github.com/kavishdevar/librepods/commit/%H))")
-            else
-              NOTES=$(git log "${PREVIOUS_TAG}..HEAD" --pretty=format:"- %s ([%h](https://github.com/kavishdevar/librepods/commit/%H))")
-            fi
-          else
-            if [ -z "$PREVIOUS_TAG" ]; then
-              RANGE="HEAD"
-            else
-              RANGE="${PREVIOUS_TAG}..HEAD"
-            fi
-
-            NOTES=$(git log "$RANGE" \
-              --pretty=format:"%s|%h|%H" |
-              awk -F '|' '$1 ~ /^android/ {
-                printf "- %s ([%s](https://github.com/kavishdevar/librepods/commit/%s))\n", $1, $2, $3
-              }')
-          fi
-
-          {
-            echo "notes<<EOF"
-            echo "$NOTES"
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Create or Update release
-        id: release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.release_check.outputs.tag }}
-          TITLE: ${{ steps.release_check.outputs.title }}
-          NOTES: ${{ steps.changelog.outputs.notes }}
-          EXISTS: ${{ steps.release_check.outputs.exists }}
-        run: |
-          IS_STABLE=true
-          if [[ "$TAG" =~ -(alpha|beta|rc) ]]; then
-            IS_STABLE=false
-          fi
-
-          PRERELEASE_FLAG=""
-          if [[ "$IS_STABLE" == "false" ]]; then
-            PRERELEASE_FLAG="--prerelease"
-          fi
-
-          if [[ "$EXISTS" == "true" ]]; then
-            if [[ "$IS_STABLE" == "true" ]]; then
-              echo "Stable release $TAG already exists. Overwriting assets and updating notes..."
-              gh release upload "$TAG" artifacts/apk-release/* artifacts/apk-debug/* --clobber
-              gh release edit "$TAG" --title "$TITLE" --notes "$NOTES"
-              echo "posted=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "Prerelease $TAG already exists. Skipping..."
-              echo "posted=false" >> "$GITHUB_OUTPUT"
-            fi
-          else
-            echo "Creating new release $TAG..."
-            gh release create "$TAG" \
-              artifacts/apk-release/* \
-              artifacts/apk-debug/* \
-              --target "$GITHUB_SHA" \
-              --title "$TITLE" \
-              --notes "$NOTES" \
-              $PRERELEASE_FLAG
-            echo "posted=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Download release bundle
-        uses: actions/download-artifact@v8
-        with:
-          name: release-bundle
-          path: artifacts/release-bundle
-
-      - name: Upload to Google Play (Main branch only)
-        if: github.ref == 'refs/heads/main' && (steps.prev_code.outputs.previous_code != env.VERSION_CODE)
-        env:
-          APP_VERSION: ${{ needs.build.outputs.app_version }}
-          VERSION_CODE: ${{ needs.build.outputs.version_code }}
-        uses: r0adkll/upload-google-play@v1
-        with:
-          serviceAccountJsonPlainText: ${{ secrets.PLAY_STORE_SERVICE_ACCOUNT_JSON }}
-          packageName: me.kavishdevar.librepods
-          releaseFiles: artifacts/release-bundle/*.aab
-          tracks: beta
-          releaseName: "${VERSION_CODE} (v${APP_VERSION})"
-
-      - name: Upload to Google Play (Rewrite Internal Track)
-        id: upload_rewrite
-        if: github.ref == 'refs/heads/android/rewrite'
-        env:
-          APP_VERSION: ${{ needs.build.outputs.app_version }}
-          VERSION_CODE: ${{ needs.build.outputs.version_code }}
-        uses: r0adkll/upload-google-play@v1
-        with:
-          serviceAccountJsonPlainText: ${{ secrets.PLAY_STORE_SERVICE_ACCOUNT_JSON }}
-          packageName: me.kavishdevar.librepods
-          releaseFiles: artifacts/release-bundle/*.aab
-          tracks: internal
-          releaseName: "rewrite v${APP_VERSION} (${VERSION_CODE})"
-
-      - name: Get timestamp
-        if: steps.release.outputs.posted == 'true'
-        id: timestamp
-        run: echo "timestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
-
-      - name: Post to Discord
-        if: steps.release.outputs.posted == 'true'
-        env:
-          DISCORD_WEBHOOK: ${{ secrets.DISCORD_ANDROID_CI_URL }}
-          RELEASE_TAG: ${{ steps.release_check.outputs.tag }}
-          RELEASE_TITLE: ${{ steps.release_check.outputs.title }}
-          RELEASE_DESCRIPTION: ${{ steps.release_check.outputs.description }}
-          APP_VERSION: ${{ needs.build.outputs.app_version }}
-          TIMESTAMP: ${{ steps.timestamp.outputs.timestamp }}
-          CHANGELOG_NOTES: ${{ steps.changelog.outputs.notes }}
-          PLAY_URL: ${{ steps.upload_rewrite.outputs.INTERNAL_SHARING_DOWNLOAD_URL }}
-        run: |
-          jq -n \
-            --arg title "$RELEASE_TITLE" \
-            --arg description "$RELEASE_DESCRIPTION" \
-            --arg timestamp "$TIMESTAMP" \
-            --arg changelog "$CHANGELOG_NOTES" \
-            --arg release_url "https://github.com/kavishdevar/librepods/releases/download/${RELEASE_TAG}/LibrePods-FOSS-v${APP_VERSION}-${{ needs.build.outputs.version_code }}-release.apk" \
-            --arg debug_url "https://github.com/kavishdevar/librepods/releases/download/${RELEASE_TAG}/LibrePods-FOSS-v${APP_VERSION}-${{ needs.build.outputs.version_code }}-debug.apk" \
-            --arg play_url "${PLAY_URL:-}" \
-            '{
-              embeds: [
-                {
-                  title: $title,
-                  description: $description,
-                  color: 253060,
-                  timestamp: $timestamp,
-                  fields: [
-                    {
-                      name: "Changelog",
-                      value: (if $changelog == "" then "No changes." elif ($changelog | length) > 1024 then (($changelog | .[0:1021]) + "...") else $changelog end),
-                      inline: false
-                    }
-                  ],
-                  footer: {
-                    text: "GitHub Actions"
-                  }
-                }
-              ],
-              components: [
-                {
-                  type: 1,
-                  components: (
-                    [
-                      {
-                        type: 2,
-                        label: "Download Release APK",
-                        style: 5,
-                        url: $release_url
-                      },
-                      {
-                        type: 2,
-                        label: "Download Debug APK",
-                        style: 5,
-                        url: $debug_url
-                      }
-                    ] +
-                    if $play_url != "" then [
-                      {
-                        type: 2,
-                        label: "Google Play Internal",
-                        style: 5,
-                        url: $play_url
-                      }
-                    ] else [] end
-                  )
-                }
-              ]
-            }' |
-          curl --fail-with-body -X POST \
-            "${DISCORD_WEBHOOK}?with_components=true" \
-            -H "Content-Type: application/json" \
-            --data-binary @-
+          max=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[]|.tag_name' | sed -n 's/^android-v1\.0\.\([0-9]\+\)$/\1/p' | sort -n | tail -1)
+          test "${max:-0}" -lt "$VERSION_CODE"
+          # Atomically create the exact ref; existing ref or any API failure aborts.
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Buds Local Android 1.0.$VERSION_CODE" --notes "Exact reviewed source commit: $GITHUB_SHA. GPL-3.0-or-later corresponding source: https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA. This independent public-API local companion supports paired-device profile status, system connections, standard GATT battery when exposed, and phone media volume. Proprietary AirPods controls are not included. Actual physical AirPods/Pixel test remains with the owner." BudsLocal.apk BudsLocal.apk.sha256 release-metadata.json
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
