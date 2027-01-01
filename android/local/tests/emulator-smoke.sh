@@ -6,8 +6,9 @@ mapfile -t devices < <(adb devices | awk 'NR>1 && $2=="device"{print $1}')
 package=io.github.tbols2721.budslocal
 adb install -r "$apk" >/dev/null
 adb shell pm revoke "$package" android.permission.BLUETOOTH_CONNECT >/dev/null 2>&1 || true
+echo "Stage: initial permission-denied launch"
 adb shell am force-stop "$package"
-adb shell am start -W -n "$package/.MainActivity" >/dev/null
+adb shell am start -W -n "$package/.MainActivity"
 fixture=$(mktemp -d); trap 'rm -rf "$fixture"' EXIT
 function snapshot(){
  adb shell uiautomator dump /sdcard/buds-test-ui.xml >/dev/null
@@ -15,7 +16,10 @@ function snapshot(){
 }
 function wait_text(){
  for _ in $(seq 1 12); do snapshot; if grep -Fq "$1" "$fixture/ui.xml"; then return 0; fi; sleep 1; done
- echo "Expected visible emulator UI missing: $1"; return 1
+ echo "Expected visible emulator UI missing: $1"
+ # Report the actual foreground component on this isolated synthetic emulator.
+ adb shell dumpsys activity activities | grep -m1 'mResumedActivity' || true
+ return 1
 }
 function tap_text(){
  snapshot
@@ -32,7 +36,9 @@ PY
  )
  adb shell input tap $point
 }
+echo "Stage: denied-permission UI"
 wait_text 'Buds Local'; wait_text 'Nearby devices permission is required.'; wait_text 'Allow nearby devices'
+echo "Stage: permission dialog denial"
 tap_text 'Allow nearby devices'
 # Permission dialog is exercised through the actual OS. Reject first; the
 # ordinary app must remain usable and not read paired devices.
@@ -42,16 +48,20 @@ if grep -Fq 'Don&apos;t allow' "$fixture/ui.xml"; then tap_text "Don't allow"; e
 wait_text 'Nearby devices permission is required.'
 # Only the isolated emulator receives this controlled test grant; no external
 # or physical device can be addressed by this harness.
+echo "Stage: controlled permission grant and relaunch"
 adb shell pm grant "$package" android.permission.BLUETOOTH_CONNECT
 adb shell am force-stop "$package"
 adb shell am start -W -n "$package/.MainActivity" >/dev/null
 wait_text 'Buds Local'; wait_text 'No available device selected'; wait_text 'Open Bluetooth settings'
+echo "Stage: system Bluetooth settings and Back"
 tap_text 'Open Bluetooth settings'; sleep 2
 adb shell input keyevent 4; wait_text 'Buds Local'
 # Exercise pause/resume across the launcher without a physical Bluetooth device.
+echo "Stage: Home pause/resume"
 adb shell input keyevent KEYCODE_HOME; sleep 1
 adb shell am start -W -n "$package/.MainActivity" >/dev/null; wait_text 'No available device selected'
-adb shell am force-stop "$package"; adb shell am start -W -n "$package/.MainActivity" >/dev/null; wait_text 'No available device selected'
+echo "Stage: force-stop/relaunch"
+adb shell am force-stop "$package"; adb shell am start -W -n "$package/.MainActivity"; wait_text 'No available device selected'
 # Inspect the package only for its own forbidden permissions, not any other app.
 if adb shell dumpsys package "$package" | grep -Eq 'android.permission.(INTERNET|BLUETOOTH_PRIVILEGED|ACCESS_FINE_LOCATION|BLUETOOTH_SCAN|SYSTEM_ALERT_WINDOW)'; then echo 'Unexpected permission in local companion package'; exit 1; fi
 adb shell rm -f /sdcard/buds-test-ui.xml
