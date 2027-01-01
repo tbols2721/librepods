@@ -48,6 +48,9 @@ adb shell am start -W -n "$package/.MainActivity" >/dev/null
 wait_text 'Buds Local'; wait_text 'No available device selected'; wait_text 'Open Bluetooth settings'
 tap_text 'Open Bluetooth settings'; sleep 2
 adb shell input keyevent 4; wait_text 'Buds Local'
+# Exercise pause/resume across the launcher without a physical Bluetooth device.
+adb shell input keyevent KEYCODE_HOME; sleep 1
+adb shell am start -W -n "$package/.MainActivity" >/dev/null; wait_text 'No available device selected'
 adb shell am force-stop "$package"; adb shell am start -W -n "$package/.MainActivity" >/dev/null; wait_text 'No available device selected'
 # Inspect the package only for its own forbidden permissions, not any other app.
 if adb shell dumpsys package "$package" | grep -Eq 'android.permission.(INTERNET|BLUETOOTH_PRIVILEGED|ACCESS_FINE_LOCATION|BLUETOOTH_SCAN|SYSTEM_ALERT_WINDOW)'; then echo 'Unexpected permission in local companion package'; exit 1; fi

@@ -20,4 +20,7 @@ final class DevicePolicy {
         if(!sameAddress(address,address))return "unknown";
         return address.substring(address.length()-5).toUpperCase(Locale.ROOT);
     }
+    static boolean currentEpoch(boolean resumed,long current,long received){return resumed&&current==received;}
+    static boolean validTarget(boolean resumed,boolean permission,boolean enabled,boolean bonded,String selected,String requested){return resumed&&permission&&enabled&&bonded&&sameAddress(selected,requested);}
+    static boolean batteryMatch(java.util.UUID expectedService,java.util.UUID expectedLevel,java.util.UUID actualService,java.util.UUID actualLevel,int expectedServiceId,int actualServiceId,int expectedCharId,int actualCharId){return expectedService.equals(actualService)&&expectedLevel.equals(actualLevel)&&expectedServiceId==actualServiceId&&expectedCharId==actualCharId;}
 }
