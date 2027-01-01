@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 apk=$1
+code=$2
+[[ "$code" =~ ^[0-9]+$ ]]
 : "${ANDROID_HOME:?}"
 aapt="$ANDROID_HOME/build-tools/36.0.0/aapt"
 badging=$("$aapt" dump badging "$apk")
-grep -q "package: name='io.github.tbols2721.budslocal'" <<< "$badging"
+grep -Fq "package: name='io.github.tbols2721.budslocal' versionCode='$code' versionName='1.0.$code'" <<< "$badging"
 permissions=$("$aapt" dump permissions "$apk" | sed -n "s/^uses-permission: name='\([^']*\)'.*/\1/p" | sort -u)
 test "$permissions" = $'android.permission.BLUETOOTH_CONNECT\nandroid.permission.MODIFY_AUDIO_SETTINGS'
 python3 - "$apk" <<'PY'

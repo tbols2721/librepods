@@ -23,7 +23,7 @@ jobs:
           set -euo pipefail
           root=$(mktemp -d); trap 'rm -rf "$root"' EXIT
           mkdir "$root/source"
-          git archive HEAD android/local android/gradle/wrapper .github/workflows | tar -x -C "$root/source"
+          git archive HEAD android/local android/gradle/wrapper android/gradlew .github/workflows | tar -x -C "$root/source"
           cd "$root"
           curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o gitleaks.tar.gz
           printf '%s  gitleaks.tar.gz\n' 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb | sha256sum -c --status
@@ -61,7 +61,7 @@ jobs:
         run: |
           set -euo pipefail
           apk="$RUNNER_TEMP/buds-release/BudsLocal-unsigned.apk"
-          bash android/local/tests/check-apk.sh "$apk"
+          bash android/local/tests/check-apk.sh "$apk" "$((1000 + GITHUB_RUN_NUMBER))"
           tools="$ANDROID_HOME/build-tools/36.0.0"
           umask 077
           openssl rand -hex 32 > "$RUNNER_TEMP/synthetic.pass"
@@ -151,9 +151,65 @@ jobs:
           path: ${{ runner.temp }}/buds-signed/
           if-no-files-found: error
           retention-days: 7
+  verify-signed:
+    name: Verify and install actual signed APK
+    needs: [check, sign]
+    if: github.repository == 'tbols2721/librepods' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: buds-signed-${{ github.sha }}
+          path: ${{ runner.temp }}/buds-signed
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          packages: platform-tools build-tools;36.0.0
+      - name: Verify signed artifact identity, package, version, checksum and certificate
+        env:
+          VERSION_CODE: ${{ needs.check.outputs.version_code }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk="$RUNNER_TEMP/buds-signed/BudsLocal.apk"
+          bash android/local/tests/check-apk.sh "$apk" "$VERSION_CODE"
+          cd "$RUNNER_TEMP/buds-signed"
+          jq -e --arg sha "$GITHUB_SHA" --argjson code "$VERSION_CODE" '.source==$sha and .package=="io.github.tbols2721.budslocal" and .versionCode==$code' release-metadata.json >/dev/null
+          sha256sum -c BudsLocal.apk.sha256
+          test "$(jq -r .apkSha256 release-metadata.json)" = "$(sha256sum BudsLocal.apk | cut -d' ' -f1)"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          "$tools/zipalign" -c -p 4 BudsLocal.apk
+          "$tools/apksigner" verify --verbose --print-certs BudsLocal.apk > "$RUNNER_TEMP/buds-verify.txt"
+          cert=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/buds-verify.txt")
+          [[ "$cert" =~ ^[[:xdigit:]]{64}$ ]]
+          test "$cert" = "$(jq -r .certificateSha256 release-metadata.json)"
+          grep -q 'Verified using v2 scheme.*true' "$RUNNER_TEMP/buds-verify.txt"
+      - name: Enable KVM on GitHub-hosted runner
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install actual signed artifact on isolated emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: bash android/local/tests/emulator-smoke.sh "$RUNNER_TEMP/buds-signed/BudsLocal.apk"
   publish:
     name: Publish immutable Android APK
-    needs: [check, sign]
+    needs: [check, sign, verify-signed]
     if: github.repository == 'tbols2721/librepods' && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -185,4 +241,8 @@ jobs:
           fi
           max=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[]|.tag_name' | sed -n 's/^android-v1\.0\.\([0-9]\+\)$/\1/p' | sort -n | tail -1)
           test "${max:-0}" -lt "$VERSION_CODE"
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Buds Local Android 1.0.$VERSION_CODE" --notes "Exact reviewed source commit: $GITHUB_SHA. GPL-3.0-or-later corresponding source: https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA. This independent public-API local companion supports paired-device profile status, system connections, standard GATT battery when exposed, and phone media volume. Proprietary AirPods controls are not included. Actual physical AirPods/Pixel test remains with the owner." BudsLocal.apk BudsLocal.apk.sha256 release-metadata.json
+          # Atomically create the exact ref; existing ref or any API failure aborts.
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Buds Local Android 1.0.$VERSION_CODE" --notes "Exact reviewed source commit: $GITHUB_SHA. GPL-3.0-or-later corresponding source: https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA. This independent public-API local companion supports paired-device profile status, system connections, standard GATT battery when exposed, and phone media volume. Proprietary AirPods controls are not included. Actual physical AirPods/Pixel test remains with the owner." BudsLocal.apk BudsLocal.apk.sha256 release-metadata.json
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"

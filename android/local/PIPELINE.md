@@ -26,9 +26,13 @@ and cleaned on exit; no key or password is part of source, artifacts or logs.
 
 The unsigned artifact is aligned then signed; the v2 signature and pinned
 certificate SHA-256 are checked; the APK, full SHA-256 and source/package/version
-metadata are uploaded. The separate publication job has contents-write but no
+metadata are uploaded. A second secret-free job verifies the actual signed
+artifact, package/version, exact certificate and checksum, and installs it on an
+isolated emulator before publication. This is not a physical-device or
+existing-install upgrade test. The separate publication job has contents-write but no
 signing credentials. It creates one immutable version tag `android-v1.0.<code>`
-on the checked source, never overwrites an existing release, and refuses to
+on the checked source using atomic exact ref creation, verifies the ref before
+and after publication, never overwrites an existing tag or release, and refuses to
 publish an older version after a newer release. Code is `1000 + run_number`, so
 PR and manually checked runs can create gaps. Pending redundant publication jobs
 may be superseded by a newer main run. Every eligible main update goes through
