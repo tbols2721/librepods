@@ -1,3 +1,5 @@
+> **Independent fork:** Buds Local is the public-API-only Android companion edition built from `android/local`, not an official LibrePods APK. See [Buds Local build, capability limits and testing](android/local/README.md). The upstream project description below is preserved for attribution and is not a promise that its privileged or proprietary features are included in this fork's APK.
+
 > [!WARNING]
 > librepods.org is not an official website of the LibrePods project. It inaccurately claims to be the official website of the project by claiming copyrights and using the LibrePods logo in the footer. And at the same time, they say that the project is not affiliated with the LibrePods project or its developers.
 > 
