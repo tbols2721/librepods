@@ -27,9 +27,12 @@ as downloadable application content.
    The list uses Android's user-editable name and a short address suffix only to
    distinguish pairs; it does not verify the AirPods model.
 4. See A2DP (media audio) and Headset (call audio) profile state. Connect opens
-   system Bluetooth settings before Android 17; on API 37 the optional exact
-   selected-device association uses Android's consent dialog and public
-   [`BluetoothDevice.connect`](https://developer.android.com/reference/android/bluetooth/BluetoothDevice#connect()).
+   system Bluetooth settings; select your paired earbuds there and return to
+   verify profile state. Android 17 documents a public
+   [`BluetoothDevice.connect`](https://developer.android.com/reference/android/bluetooth/BluetoothDevice#connect())
+   method requiring a companion association or privileged permission, but the
+   stable API 37 SDK was unavailable in the hosted build. This release targets
+   the stable API 36 SDK and does not invoke the API 37 method or reflection.
 5. Explicitly request a single read of the selected bonded device's standard
    Bluetooth GATT Battery Service. If the device does not expose it, the app
    reports unavailable, with a 12-second bound, never an invented value.
@@ -50,13 +53,13 @@ paired device. No model, location or presence is inferred from other devices.
 
 No network permission, scanning, telemetry, background recorder, root, Xposed,
 privileged Bluetooth or cloud backups. Only the chosen paired MAC is saved
-locally; names and other device addresses are not persisted. Android owns the
-association, and the app requests its removal when the local choice is cleared.
+locally; names and other device addresses are not persisted. Clearing the local
+choice leaves Android pairing unchanged.
 A redacted user-initiated diagnostics copy excludes identifiers and pairing keys.
 
 ## Build and test
 
-Use Java 21, the checked Gradle wrapper, SDK platform 37 and build-tools 36.0.0.
+Use Java 21, the checked Gradle wrapper, SDK platform 36 and build-tools 36.0.0.
 From `android`:
 
 ```sh
@@ -66,8 +69,7 @@ bash gradlew -p local --no-daemon -PbudsVersionCode=1 assembleRelease
 This produces an unsigned APK. GitHub Actions performs pure-Java policy checks,
 validates the exact unsigned APK permissions/content, synthetic-signs those
 same bytes and installs them in a disposable Android emulator. The real
-AirPods Pro 3 + Pixel 11 hardware connection, standard Battery Service and API37
-association behavior require the owner's physical-device test; the emulator
+AirPods Pro 3 + Pixel 11 hardware connection, standard Battery Service require the owner's physical-device test; the emulator
 cannot establish these claims.
 
 The existing upstream GPL license is in `../../LICENSE`. Source changes and

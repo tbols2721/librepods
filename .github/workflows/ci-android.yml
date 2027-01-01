@@ -36,7 +36,7 @@ jobs:
           java-version: '21'
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
         with:
-          packages: platform-tools platforms;android-37 build-tools;36.0.0
+          packages: platform-tools platforms;android-36 build-tools;36.0.0
       - name: Unit policy and exact unsigned release build
         id: version
         shell: bash

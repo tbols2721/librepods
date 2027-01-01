@@ -3,11 +3,11 @@ val releaseCode=providers.gradleProperty("budsVersionCode").orElse("1").get().to
 require(releaseCode in 1..2_000_000_000)
 android {
     namespace = "io.github.tbols2721.budslocal"
-    compileSdk = 37
+    compileSdk = 36
     defaultConfig {
         applicationId = "io.github.tbols2721.budslocal"
         minSdk = 33
-        targetSdk = 37
+        targetSdk = 36
         versionCode = releaseCode
         versionName = "1.0.$releaseCode"
     }
