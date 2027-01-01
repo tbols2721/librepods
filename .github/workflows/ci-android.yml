@@ -90,3 +90,99 @@ jobs:
           path: ${{ runner.temp }}/buds-release/
           if-no-files-found: error
           retention-days: 7
+  sign:
+    name: Sign exact checked rootless APK
+    needs: check
+    if: github.repository == 'tbols2721/librepods' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    environment: budslocal-release
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: buds-unsigned-${{ github.sha }}
+          path: ${{ runner.temp }}/buds-unsigned
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          packages: platform-tools build-tools;36.0.0
+      - name: Verify exact input, sign and verify independent certificate
+        env:
+          BUDS_RELEASE_KEYSTORE_B64: ${{ secrets.BUDS_RELEASE_KEYSTORE_B64 }}
+          BUDS_RELEASE_PASSWORD: ${{ secrets.BUDS_RELEASE_PASSWORD }}
+          BUDS_CERT_SHA256: ${{ vars.BUDS_CERT_SHA256 }}
+          VERSION_CODE: ${{ needs.check.outputs.version_code }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+          test -n "$BUDS_RELEASE_KEYSTORE_B64" && test -n "$BUDS_RELEASE_PASSWORD"
+          [[ "$BUDS_CERT_SHA256" =~ ^[[:xdigit:]]{64}$ ]] && [[ "$VERSION_CODE" =~ ^[0-9]+$ ]]
+          temp=$(mktemp -d); trap 'rm -rf "$temp"' EXIT
+          cd "$RUNNER_TEMP/buds-unsigned"
+          jq -e --arg sha "$GITHUB_SHA" --argjson code "$VERSION_CODE" '.source==$sha and .package=="io.github.tbols2721.budslocal" and .versionCode==$code' source.json >/dev/null
+          sha256sum -c BudsLocal-unsigned.apk.sha256
+          printf '%s' "$BUDS_RELEASE_KEYSTORE_B64" | base64 --decode > "$temp/key.p12"
+          printf '%s\n' "$BUDS_RELEASE_PASSWORD" > "$temp/password"
+          unset BUDS_RELEASE_KEYSTORE_B64 BUDS_RELEASE_PASSWORD
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          mkdir "$RUNNER_TEMP/buds-signed"
+          "$tools/zipalign" -f -p 4 BudsLocal-unsigned.apk "$temp/aligned.apk"
+          "$tools/apksigner" sign --ks "$temp/key.p12" --ks-type PKCS12 --ks-pass file:"$temp/password" --key-pass file:"$temp/password" --ks-key-alias budslocal-release --out "$RUNNER_TEMP/buds-signed/BudsLocal.apk" "$temp/aligned.apk"
+          cd "$RUNNER_TEMP/buds-signed"
+          "$tools/apksigner" verify --verbose --print-certs BudsLocal.apk > "$temp/verify.txt"
+          fingerprint=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$temp/verify.txt")
+          test "${fingerprint,,}" = "${BUDS_CERT_SHA256,,}"
+          grep -q 'Verified using v2 scheme.*true' "$temp/verify.txt"
+          "$tools/zipalign" -c -p 4 BudsLocal.apk
+          digest=$(sha256sum BudsLocal.apk | awk '{print $1}')
+          sha256sum BudsLocal.apk > BudsLocal.apk.sha256
+          jq -n --arg sha "$GITHUB_SHA" --argjson code "$VERSION_CODE" --arg cert "$fingerprint" --arg digest "$digest" --arg run "$GITHUB_RUN_ID" '{source:$sha,package:"io.github.tbols2721.budslocal",versionCode:$code,versionName:("1.0."+($code|tostring)),apkSha256:$digest,certificateSha256:$cert,workflowRun:$run}' > release-metadata.json
+          echo "Verified dedicated signing certificate SHA-256: $fingerprint"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: buds-signed-${{ github.sha }}
+          path: ${{ runner.temp }}/buds-signed/
+          if-no-files-found: error
+          retention-days: 7
+  publish:
+    name: Publish immutable Android APK
+    needs: [check, sign]
+    if: github.repository == 'tbols2721/librepods' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    concurrency:
+      group: budslocal-immutable-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: buds-signed-${{ github.sha }}
+          path: ${{ runner.temp }}/buds-signed
+      - name: Publish exact checked APK and checksum without overwriting a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION_CODE: ${{ needs.check.outputs.version_code }}
+        working-directory: ${{ runner.temp }}/buds-signed
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$VERSION_CODE" =~ ^[0-9]+$ ]]
+          jq -e --arg sha "$GITHUB_SHA" --argjson code "$VERSION_CODE" '.source==$sha and .package=="io.github.tbols2721.budslocal" and .versionCode==$code' release-metadata.json >/dev/null
+          sha256sum -c BudsLocal.apk.sha256
+          test "$(jq -r .apkSha256 release-metadata.json)" = "$(sha256sum BudsLocal.apk | cut -d' ' -f1)"
+          tag="android-v1.0.$VERSION_CODE"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'Immutable release tag already exists; no overwrite.'; exit 1
+          fi
+          max=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[]|.tag_name' | sed -n 's/^android-v1\.0\.\([0-9]\+\)$/\1/p' | sort -n | tail -1)
+          test "${max:-0}" -lt "$VERSION_CODE"
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Buds Local Android 1.0.$VERSION_CODE" --notes "Exact reviewed source commit: $GITHUB_SHA. GPL-3.0-or-later corresponding source: https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA. This independent public-API local companion supports paired-device profile status, system connections, standard GATT battery when exposed, and phone media volume. Proprietary AirPods controls are not included. Actual physical AirPods/Pixel test remains with the owner." BudsLocal.apk BudsLocal.apk.sha256 release-metadata.json
