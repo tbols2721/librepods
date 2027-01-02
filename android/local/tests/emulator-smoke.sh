@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 apk=$1
+code=$2
+[[ "$code" =~ ^[1-9][0-9]*$ ]]
 mapfile -t devices < <(adb devices | awk 'NR>1 && $2=="device"{print $1}')
 [[ ${#devices[@]} -eq 1 && ${devices[0]} == emulator-* ]]
 package=io.github.tbols2721.budslocal
@@ -38,6 +40,16 @@ PY
 }
 echo "Stage: denied-permission UI"
 wait_text 'Buds Local'; wait_text 'Nearby devices permission is required.'; wait_text 'Allow nearby devices'
+echo "Stage: offline release history before permission"
+tap_text "What's new"
+wait_text "Installed version 1.0.$code (build $code)"
+wait_text 'Current source changes'
+wait_text 'Earlier published Android releases'
+wait_text 'Version 1.0.1009 (build 1009)'
+wait_text 'Proprietary AirPods controls are not included.'
+snapshot
+if grep -Fq 'text="CLOSE"' "$fixture/ui.xml"; then tap_text 'CLOSE'; else tap_text 'Close'; fi
+wait_text 'Nearby devices permission is required.'
 echo "Stage: permission dialog denial"
 tap_text 'Allow nearby devices'
 # Permission dialog is exercised through the actual OS. Reject first; the

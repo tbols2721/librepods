@@ -55,6 +55,7 @@ public final class MainActivity extends Activity {
         LinearLayout root=column();root.setPadding(dp(18),dp(20),dp(18),dp(20));scroll.addView(root);setContentView(scroll);
         root.setOnApplyWindowInsetsListener((v,insets)->{android.graphics.Insets b=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());v.setPadding(dp(18)+b.left,dp(20)+b.top,dp(18)+b.right,dp(20)+b.bottom);return insets;});
         add(root,text("Buds Local",31,FG,true));add(root,text("Paired earbuds • Pixel-friendly • local only",15,MUTED,false));
+        button(root,"What's new",this::showReleaseHistory);
         LinearLayout device=card(root,"Your paired device");selectedView=text("No device selected",20,FG,true);add(device,selectedView);
         statusView=text("Bluetooth status unavailable",16,FG,false);add(device,statusView);
         permissionButton=button(device,"Allow nearby devices",()->{if(active)requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT},PERMISSION);});
@@ -110,6 +111,13 @@ public final class MainActivity extends Activity {
     }
     private void closeBattery(){main.removeCallbacks(batteryTimeout);BluetoothGatt g=batteryGatt;batteryGatt=null;batteryCharacteristic=null;discoveryRequested=false;characteristicRequested=false;if(g!=null){try{g.disconnect();}catch(RuntimeException ignored){}try{g.close();}catch(RuntimeException ignored){}}}
     private void finishBattery(String note){closeBattery();batteryText=note;refresh();}
+    private void showReleaseHistory(){
+        if(!active)return;
+        try{
+            android.content.pm.PackageInfo info=getPackageManager().getPackageInfo(getPackageName(),PackageManager.PackageInfoFlags.of(0));
+            new AlertDialog.Builder(this).setTitle("What's new").setMessage(ReleaseHistory.text(info.versionName,info.getLongVersionCode())).setPositiveButton("Close",null).show();
+        }catch(PackageManager.NameNotFoundException e){message="Installed version information unavailable.";refresh();}
+    }
     private void license(){try{String license,notice;try(java.io.InputStream f=getAssets().open("COPYING")){license=new String(f.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);}try(java.io.InputStream f=getAssets().open("NOTICE.txt")){notice=new String(f.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);}new AlertDialog.Builder(this).setTitle("GPL license and source notices").setMessage(notice+"\n\n"+license).setPositiveButton("Close",null).show();}catch(java.io.IOException e){message="Local license text unavailable.";refresh();}}
     private void openSettings(String action){if(!active)return;try{startActivity(new Intent(action));}catch(ActivityNotFoundException e){message="Android settings screen unavailable.";refresh();}}
     private void copyDiagnostics(){if(!active)return;BluetoothDevice d=selected();String safe="Buds Local\nAndroid API: "+Build.VERSION.SDK_INT+"\nPermission granted: "+permitted()+"\nBluetooth enabled: "+enabled()+"\nSelected bonded device: "+(d!=null)+"\nA2DP: "+state(a2dp,d)+"\nHeadset: "+state(headset,d)+"\nNo device name, address, or pairing keys included.";ClipboardManager cm=getSystemService(ClipboardManager.class);if(cm!=null){cm.setPrimaryClip(ClipData.newPlainText("Buds Local diagnostics",safe));message="Redacted diagnostics copied on request.";refresh();}}

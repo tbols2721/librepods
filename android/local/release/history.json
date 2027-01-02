@@ -1,0 +1,16 @@
+{
+  "current": [
+    "Open What's new on the dashboard to read the installed version and earlier release notes offline.",
+    "The same changes appear in GitHub release notes. This update does not change Bluetooth permissions, paired-device selection, battery reads, audio routes or media volume controls."
+  ],
+  "released": [
+    {
+      "build": 1009,
+      "changes": [
+        "First signed Buds Local Android release using public Android APIs for explicit paired-device operations.",
+        "Display paired audio profile status, open system connection settings, read the standard Battery Service when exposed by the selected device and adjust phone media volume."
+      ]
+    }
+  ],
+  "limit": "Independent GPL-3.0-or-later Android companion only. Proprietary AirPods controls are not included. No signed iPhone package is provided. Physical AirPods and Pixel operation is not verified by emulator tests. Do not uninstall an existing compatible signed app to test an update."
+}

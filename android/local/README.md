@@ -57,7 +57,15 @@ locally; names and other device addresses are not persisted. Clearing the local
 choice leaves Android pairing unchanged.
 A redacted user-initiated diagnostics copy excludes identifiers and pairing keys.
 
+## Release history
+
+Select **What's new** at the top of the dashboard, even without Bluetooth permission. The offline dialog shows the actual installed package version, current source changes and known earlier published versions. See [CHANGELOG.md](CHANGELOG.md). The source notes are canonical in `release/history.json`; GitHub notes add that exact checked build number and corresponding source commit. No iPhone build or proprietary AirPods feature is claimed.
+
 ## Build and test
+
+For history updates, edit `release/history.json`, then from the repository root run
+`python3 android/local/release/history.py --write` and
+`python3 android/local/release/history.py --check`.
 
 Use Java 21, the checked Gradle wrapper, SDK platform 36 and build-tools 36.0.0.
 From `android`:

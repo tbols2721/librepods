@@ -35,7 +35,9 @@ signing credentials. It creates one immutable version tag `android-v1.0.<code>`
 on the checked source using atomic exact ref creation, verifies the ref before
 and after publication, never overwrites an existing tag or release, and refuses to
 publish an older version after a newer release. Code is `1000 + run_number`, so
-PR and manually checked runs can create gaps. Pending redundant publication jobs
+PR and manually checked runs can create gaps. The canonical offline history keeps the current source changes separate from actual earlier releases rather than predicting a future run number. Before building, the check job validates generated Java and Markdown views against `release/history.json`, tests strict plain-text validation (including Markdown/mention/URL rejection) and generates the exact checked notes using this run code and source SHA. The APK payload check verifies the notes are embedded; both emulator checks exercise the offline dialog and installed version before Bluetooth permission. The publication job reads the same run’s checked-artifact notes, validates their SHA-256, source, build and GPL corresponding-source link, then passes the file to a draft immutable release, pins its numeric release ID, verifies its exact body bytes (including terminal LF), tag, draft state and the three uploaded asset names, sizes and SHA-256 digests before publication, publishes that same release ID, and repeats the exact checks after publication. A mismatched body leaves the draft unpublished for investigation; it does not overwrite a previous release. Signing credentials and sign-job logic are unchanged.
+
+Pending redundant publication jobs
 may be superseded by a newer main run. Every eligible main update goes through
 the check and signing gates; no release from PRs, arbitrary branches or manual
 check runs. Protect the default branch with a required pull request and
