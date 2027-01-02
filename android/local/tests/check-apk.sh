@@ -9,13 +9,17 @@ badging=$("$aapt" dump badging "$apk")
 grep -Fq "package: name='io.github.tbols2721.budslocal' versionCode='$code' versionName='1.0.$code'" <<< "$badging"
 permissions=$("$aapt" dump permissions "$apk" | sed -n "s/^uses-permission: name='\([^']*\)'.*/\1/p" | sort -u)
 test "$permissions" = $'android.permission.BLUETOOTH_CONNECT\nandroid.permission.MODIFY_AUDIO_SETTINGS'
-python3 - "$apk" <<'PY'
-import sys,zipfile
+python3 - "$apk" "$(dirname "$0")/../release/history.json" <<'PY'
+import json,sys,zipfile
 with zipfile.ZipFile(sys.argv[1]) as z:
  names=z.namelist(); assert len(names)==len(set(names)); assert 'AndroidManifest.xml' in names
  assert 'assets/COPYING' in names and 'assets/NOTICE.txt' in names
  assert b'GNU GENERAL PUBLIC LICENSE' in z.read('assets/COPYING')
  assert not any(x.startswith('lib/') or 'xposed' in x.lower() or 'res-apple' in x or 'sf_pro' in x or x.endswith(('.mp4','.otf','.ttf','.wav')) for x in names), 'Unexpected native/Apple media asset'
+ dex_all=b'\0'.join(z.read(name) for name in names if name.startswith('classes') and name.endswith('.dex'))
+ history=json.load(open(sys.argv[2], encoding='utf-8'))
+ for line in history['current']+[history['limit']]+[change for record in history['released'] for change in record['changes']]:
+  assert line.encode('ascii') in dex_all, 'Canonical offline release history missing from APK'
  for name in names:
   if name.startswith('classes') and name.endswith('.dex'):
    dex=z.read(name)

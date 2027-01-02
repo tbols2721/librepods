@@ -13,6 +13,7 @@ jobs:
     timeout-minutes: 20
     outputs:
       version_code: ${{ steps.version.outputs.code }}
+      notes_sha256: ${{ steps.version.outputs.notes_sha256 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -44,9 +45,16 @@ jobs:
           set -euo pipefail
           code=$((1000 + GITHUB_RUN_NUMBER))
           echo "code=$code" >> "$GITHUB_OUTPUT"
+          python3 android/local/release/history.py --check
+          python3 -m unittest discover -s android/local/tests -p 'test_history.py'
           out=$(mktemp -d)
-          javac -d "$out" android/local/src/main/java/io/github/tbols2721/budslocal/DevicePolicy.java android/local/tests/DevicePolicyTest.java
+          trap 'rm -rf "$out"' EXIT
+          javac -d "$out" android/local/src/main/java/io/github/tbols2721/budslocal/{DevicePolicy,ReleaseHistory}.java android/local/tests/{DevicePolicyTest,ReleaseHistoryTest}.java
           java -ea -cp "$out" io.github.tbols2721.budslocal.DevicePolicyTest
+          java -ea -cp "$out" io.github.tbols2721.budslocal.ReleaseHistoryTest
+          mkdir -p "$RUNNER_TEMP/buds-release"
+          python3 android/local/release/history.py --release-notes "$code" "$GITHUB_SHA" > "$RUNNER_TEMP/buds-release/release-notes.txt"
+          echo "notes_sha256=$(sha256sum "$RUNNER_TEMP/buds-release/release-notes.txt" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           cd android
           bash gradlew -p local --no-daemon -PbudsVersionCode="$code" assembleRelease
           mkdir -p "$RUNNER_TEMP/buds-release"
@@ -97,7 +105,7 @@ jobs:
           arch: x86_64
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          script: bash android/local/tests/emulator-smoke.sh "$RUNNER_TEMP/buds-synthetic.apk"
+          script: bash android/local/tests/emulator-smoke.sh "$RUNNER_TEMP/buds-synthetic.apk" "$((1000 + GITHUB_RUN_NUMBER))"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: buds-unsigned-${{ github.sha }}
@@ -227,7 +235,7 @@ jobs:
           arch: x86_64
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          script: bash android/local/tests/emulator-smoke.sh "$RUNNER_TEMP/buds-signed/BudsLocal.apk"
+          script: bash android/local/tests/emulator-smoke.sh "$RUNNER_TEMP/buds-signed/BudsLocal.apk" "$((1000 + GITHUB_RUN_NUMBER))"
   publish:
     name: Publish immutable Android APK
     needs: [check, sign, verify-signed]
@@ -244,10 +252,15 @@ jobs:
         with:
           name: buds-signed-${{ github.sha }}
           path: ${{ runner.temp }}/buds-signed
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: buds-unsigned-${{ github.sha }}
+          path: ${{ runner.temp }}/buds-checked-notes
       - name: Publish exact checked APK and checksum without overwriting a release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION_CODE: ${{ needs.check.outputs.version_code }}
+          NOTES_SHA256: ${{ needs.check.outputs.notes_sha256 }}
         working-directory: ${{ runner.temp }}/buds-signed
         shell: bash
         run: |
@@ -256,6 +269,13 @@ jobs:
           jq -e --arg sha "$GITHUB_SHA" --argjson code "$VERSION_CODE" '.source==$sha and .package=="io.github.tbols2721.budslocal" and .versionCode==$code' release-metadata.json >/dev/null
           sha256sum -c BudsLocal.apk.sha256
           test "$(jq -r .apkSha256 release-metadata.json)" = "$(sha256sum BudsLocal.apk | cut -d' ' -f1)"
+          notes="$RUNNER_TEMP/buds-checked-notes/release-notes.txt"
+          [[ "$NOTES_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          [[ -f "$notes" && ! -L "$notes" ]]
+          test "$(sha256sum "$notes" | cut -d' ' -f1)" = "$NOTES_SHA256"
+          jq -e --arg sha "$GITHUB_SHA" --argjson code "$VERSION_CODE" '.source==$sha and .package=="io.github.tbols2721.budslocal" and .versionCode==$code' "$RUNNER_TEMP/buds-checked-notes/source.json" >/dev/null
+          grep -Fxq "Version 1.0.$VERSION_CODE (build $VERSION_CODE)" "$notes"
+          grep -Fxq "GPL-3.0-or-later corresponding source: https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA" "$notes"
           tag="android-v1.0.$VERSION_CODE"
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo 'Immutable release tag already exists; no overwrite.'; exit 1
@@ -265,5 +285,11 @@ jobs:
           # Atomically create the exact ref; existing ref or any API failure aborts.
           gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Buds Local Android 1.0.$VERSION_CODE" --notes "Exact reviewed source commit: $GITHUB_SHA. GPL-3.0-or-later corresponding source: https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA. This independent public-API local companion supports paired-device profile status, system connections, standard GATT battery when exposed, and phone media volume. Proprietary AirPods controls are not included. Actual physical AirPods/Pixel test remains with the owner." BudsLocal.apk BudsLocal.apk.sha256 release-metadata.json
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "Buds Local Android 1.0.$VERSION_CODE" --notes-file "$notes" BudsLocal.apk BudsLocal.apk.sha256 release-metadata.json
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
+          test "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json body --jq .body)" = "$(cat "$notes")"
+          test "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
+          test "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = false
+          test "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json body --jq .body)" = "$(cat "$notes")"
