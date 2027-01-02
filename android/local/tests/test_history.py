@@ -123,36 +123,49 @@ class PublisherTests(unittest.TestCase):
             (signed / 'release-metadata.json').write_text(json.dumps(marker | {'apkSha256': apk_hash}))
             fake = binary / 'gh'
             fake.write_text("""#!/usr/bin/env python3
-import json,os,pathlib,sys
+import hashlib,json,os,pathlib,sys
 root=pathlib.Path(os.environ['FIXTURE'])
 args=sys.argv[1:]
+fault=os.environ['FAULT']
+release_path='repos/tbols2721/librepods/releases/12345'
 with (root/'calls').open('a') as f: f.write(json.dumps(args)+'\\n')
 if args[:2]==['api','--paginate']:
- print('android-v1.0.1030' if os.environ['FAULT']=='newer' else 'android-v1.0.1009')
-elif args[:2]==['api','--method']:
+ print('android-v1.0.1030' if fault=='newer' else 'android-v1.0.1009')
+elif args[:3]==['api','--method','POST']:
  assert 'ref=refs/tags/android-v1.0.1023' in args
  assert 'sha='+'a'*40 in args
  (root/'tag').write_text('a'*40)
+elif args[:3]==['api','--method','PATCH']:
+ assert args[3]==release_path and 'draft=false' in args
+ assert (root/'draft').read_text()=='true'
+ (root/'draft').write_text('false')
+elif args==['api',release_path]:
+ assets=[]
+ for name in ('BudsLocal.apk','BudsLocal.apk.sha256','release-metadata.json'):
+  data=(root/'signed'/name).read_bytes()
+  assets.append({'name':name,'size':len(data),'digest':'sha256:'+hashlib.sha256(data).hexdigest(),'state':'uploaded'})
+ if fault=='digest' or (fault=='post-digest' and (root/'draft').read_text()=='false'):assets[0]['digest']='sha256:'+'0'*64
+ if fault=='name':assets[0]['name']='other.apk'
+ if fault=='size':assets[0]['size']+=1
+ if fault=='state':assets[0]['state']='starter'
+ if fault=='duplicate':assets.append(assets[0].copy())
+ print(json.dumps({'id':54321 if fault=='id' else 12345,'tag_name':'android-v1.0.1023','draft':(root/'draft').read_text()=='true','prerelease':False,'body':(root/'body').read_text(),'assets':assets}))
 elif args[0]=='api':
  print((root/'tag').read_text())
 elif args[:2]==['release','view']:
  if not (root/'body').exists(): sys.exit(1)
  if '--json' not in args: sys.exit(0)
- field=args[args.index('--json')+1]
- if field=='body':
-  print((root/'body').read_text(),end='')
- elif field=='isDraft':
-  print((root/'draft').read_text())
- else: sys.exit(9)
+ assert args[args.index('--json')+1]=='apiUrl'
+ print('https://api.github.com/'+release_path)
 elif args[:2]==['release','create']:
  assert '--draft' in args and '--verify-tag' in args and '--notes' not in args
  path=pathlib.Path(args[args.index('--notes-file')+1])
- (root/'body').write_text(path.read_text() if os.environ['FAULT']!='body' else 'mismatched')
+ body=path.read_text()
+ if fault=='body':body='mismatched'
+ if fault=='trailing':body+='\\n'
+ if fault=='missing-lf':body=body.removesuffix('\\n')
+ (root/'body').write_text(body)
  (root/'draft').write_text('true')
-elif args[:2]==['release','edit']:
- assert '--draft=false' in args
- assert (root/'draft').read_text()=='true'
- (root/'draft').write_text('false')
 else: sys.exit(8)
 """)
             fake.chmod(0o700)
@@ -163,22 +176,25 @@ else: sys.exit(8)
                                     capture_output=True, text=True, timeout=10)
             calls = [json.loads(x) for x in (root/'calls').read_text().splitlines()] if (root/'calls').exists() else []
             created = any(c[:2] == ['release','create'] for c in calls)
-            published = any(c[:2] == ['release','edit'] for c in calls)
+            published = any(c[:3] == ['api','--method','PATCH'] for c in calls)
             if fault is None:
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertTrue(created and published)
                 self.assertEqual((root/'body').read_text(), notes)
+            elif fault == 'post-digest':
+                self.assertNotEqual(result.returncode, 0)
+                self.assertTrue(created and published)  # readback failure is reported, never rewritten
             else:
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(published)
-                self.assertEqual(created, fault == 'body')
-                self.assertEqual((root/'tag').exists(), fault == 'body')
+                self.assertEqual(created, fault in ('body','trailing','missing-lf','digest','name','size','state','duplicate','id'))
+                self.assertEqual((root/'tag').exists(), created)
 
     def test_checked_exact_publish(self):
         self.probe()
 
     def test_rejects_mismatched_identity_and_unpublished_body(self):
-        for fault in ('hash','symlink','version','source','newer','body'):
+        for fault in ('hash','symlink','version','source','newer','body','trailing','missing-lf','digest','name','size','state','duplicate','id','post-digest'):
             with self.subTest(fault=fault):
                 self.probe(fault)
 

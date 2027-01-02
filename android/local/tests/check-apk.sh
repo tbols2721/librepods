@@ -18,8 +18,10 @@ with zipfile.ZipFile(sys.argv[1]) as z:
  assert not any(x.startswith('lib/') or 'xposed' in x.lower() or 'res-apple' in x or 'sf_pro' in x or x.endswith(('.mp4','.otf','.ttf','.wav')) for x in names), 'Unexpected native/Apple media asset'
  dex_all=b'\0'.join(z.read(name) for name in names if name.startswith('classes') and name.endswith('.dex'))
  history=json.load(open(sys.argv[2], encoding='utf-8'))
- for line in history['current']+[history['limit']]+[change for record in history['released'] for change in record['changes']]:
-  assert line.encode('ascii') in dex_all, 'Canonical offline release history missing from APK'
+ current='\n'.join('- '+line for line in history['current'])
+ released='\n\n'.join('Version 1.0.'+str(row['build'])+' (build '+str(row['build'])+')\n'+'\n'.join('- '+line for line in row['changes']) for row in history['released'])
+ for section in (current,released,history['limit']):
+  assert section.encode('ascii') in dex_all, 'Contiguous canonical release history section missing from APK'
  for name in names:
   if name.startswith('classes') and name.endswith('.dex'):
    dex=z.read(name)

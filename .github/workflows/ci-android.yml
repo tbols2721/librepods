@@ -287,9 +287,37 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "Buds Local Android 1.0.$VERSION_CODE" --notes-file "$notes" BudsLocal.apk BudsLocal.apk.sha256 release-metadata.json
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
-          test "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json body --jq .body)" = "$(cat "$notes")"
-          test "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
-          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false
+          # Pin the numeric release ID; a tag lookup alone is not the asset identity.
+          release_api=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json apiUrl --jq .apiUrl)
+          release_id=${release_api##*/}
+          [[ "$release_id" =~ ^[1-9][0-9]{0,15}$ ]]
+          test "$release_api" = "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/$release_id"
+          release_path="repos/$GITHUB_REPOSITORY/releases/$release_id"
+          expected_assets=$(
+            for file in BudsLocal.apk BudsLocal.apk.sha256 release-metadata.json; do
+              [[ -f "$file" && ! -L "$file" ]] || exit 1
+              size=$(stat -c %s -- "$file") || exit 1
+              digest=$(sha256sum -- "$file" | cut -d' ' -f1) || exit 1
+              jq -n --arg name "$file" --argjson size "$size" --arg digest "sha256:$digest" '{name:$name,size:$size,digest:$digest,state:"uploaded"}' || exit 1
+            done | jq -s 'sort_by(.name)'
+          )
+          jq -e 'length==3' <<< "$expected_assets" >/dev/null
+          release_response=$(mktemp)
+          trap 'rm -f "$release_response"' EXIT
+          verify_release() {
+            local draft=$1
+            gh api "$release_path" > "$release_response"
+            jq -e --argjson id "$release_id" --arg tag "$tag" --argjson draft "$draft" --argjson assets "$expected_assets" ' .id==$id and .tag_name==$tag and .draft==$draft and .prerelease==false and
+              (.assets | type=="array") and ([.assets[] | {name,size,digest,state}] | sort_by(.name))==$assets and
+              (.body | type=="string")' "$release_response" >/dev/null
+            # No command substitution: every byte, including the terminal LF,
+            # must match the exact generated checked notes.
+            jq -rj '.body' "$release_response" | cmp -s - "$notes"
+          }
+          verify_release true
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
-          test "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = false
-          test "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json body --jq .body)" = "$(cat "$notes")"
+          # Publish that exact verified release ID, not a fresh tag lookup.
+          gh api --method PATCH "$release_path" -F draft=false --silent
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
+          test "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json apiUrl --jq .apiUrl)" = "$release_api"
+          verify_release false
